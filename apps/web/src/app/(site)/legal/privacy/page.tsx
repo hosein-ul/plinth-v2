@@ -7,6 +7,11 @@ export const metadata = pageMeta({
   path: "/legal/privacy",
 });
 
+const privacyEmail =
+  process.env.NEXT_PUBLIC_PRIVACY_EMAIL ??
+  process.env.NEXT_PUBLIC_SUPPORT_EMAIL ??
+  "privacy@zerolayer.online";
+
 export default function PrivacyPage() {
   return (
     <LegalShell
@@ -15,7 +20,11 @@ export default function PrivacyPage() {
       intro="What Plinth collects, why, and who else sees it."
     >
       <h2>1. Who is responsible</h2>
-      <p>The team behind Plinth decides why and how the data below is used. Contact: see the contact page.</p>
+      <p>
+        The team behind Plinth (ZeroLayer Labs) decides why and how the data below is used. Contact:{" "}
+        <a href={`mailto:${privacyEmail}`}>{privacyEmail}</a> or see the{" "}
+        <a href="/contact">contact page</a>.
+      </p>
 
       <h2>2. What we process</h2>
       <h3>Merchant account data</h3>
@@ -72,7 +81,10 @@ export default function PrivacyPage() {
       <p>The system keeps payment records, ledger entries and audit events without an automatic deletion job. The session cookie lasts 7 days.</p>
 
       <h2>8. Your rights</h2>
-      <p>Depending on where you live, you may have the right to access, correct, delete, export or object to the use of your personal data, and to complain to a data protection authority. Contact [privacy contact]. If you are a merchant&apos;s customer, ask the merchant first: they decide what to do with the data you gave them.</p>
+      <p>
+        Depending on where you live, you may have the right to access, correct, delete, export or object to the use of your personal data, and to complain to a data protection authority. Contact{" "}
+        <a href={`mailto:${privacyEmail}`}>{privacyEmail}</a>. If you are a merchant&apos;s customer, ask the merchant first: they decide what to do with the data you gave them.
+      </p>
 
       <h2>9. Security</h2>
       <p>Passwords, keys and secrets are hashed or encrypted as described above, the dashboard session is HttpOnly, and requests are rate limited. No system is perfectly secure, and the service is early-stage. Report problems through the process on the security page.</p>
