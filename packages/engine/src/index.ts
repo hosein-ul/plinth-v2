@@ -31,3 +31,4 @@ export * from "./email-templates";
 export * from "./email-verification";
 export * from "./payout-config";
 export * from "./custody";
+export * from "./x402";

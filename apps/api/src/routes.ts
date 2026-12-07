@@ -23,6 +23,7 @@ export function buildRoutes(e: Engine): RouteDef[] {
   const loginFails = new FailureLimiter(8, 15 * 60_000);
   const bearerOf = (req: { headers: { authorization?: string } }) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
   const statusCacheTtlMs = Math.max(0, Number(process.env.PUBLIC_STATUS_CACHE_TTL_MS ?? 15_000));
+  const agentSpendTracker = new E.AgentSpendTracker();
   let statusCache: { expiresAt: number; payload: { checked_at: string; networks: unknown[] } } | null = null;
 
   return [
@@ -371,6 +372,76 @@ export function buildRoutes(e: Engine): RouteDef[] {
     route({ method: "GET", path: "/public/checkout/:id/wallet/attempts/:attemptId", tag: "Checkout", summary: "Poll a wallet payment attempt", auth: "none", rateLimit: 240, handler: async ({ params }) => E.attemptStatus(e, params.id!, params.attemptId!) }),
     route({ method: "GET", path: "/public/links/:slug", tag: "Checkout", summary: "Public payment-link details", auth: "none", rateLimit: 120, handler: async ({ params }) => E.publicLinkInfo(e, params.slug!) }),
     route({ method: "POST", path: "/public/links/:slug/checkout", tag: "Checkout", summary: "Open a payment link: creates a fresh payment", auth: "none", rateLimit: 20, successStatus: 201, handler: async ({ params }) => E.createIntentFromLink(e, params.slug!) }),
+
+    // ------------------------------------------------------------------ x402 + ERC-8004 agent checkout
+    route({
+      method: "GET", path: "/public/x402/checkout/:id", tag: "Agent Checkout (x402)", summary: "Return HTTP 402 payment requirements for AI agents", auth: "none", rateLimit: 120, successStatus: 402,
+      description: "Returns x402 v1 payment requirements for an open payment intent so autonomous agents can pay per request.",
+      handler: async ({ params, req }) => {
+        const resource = `${e.cfg.publicWebUrl.replace(/\/$/, "")}/public/x402/checkout/${params.id!}`;
+        const requirements = await E.buildX402Requirements(e, params.id!, resource);
+        return { ...requirements, x_payment_required: E.encodeX402Header(requirements), request_path: req.url };
+      },
+    }),
+    route({
+      method: "POST", path: "/public/x402/verify", tag: "Agent Checkout (x402)", summary: "Verify an X-PAYMENT header against agent spend policy and ERC-8004 identity", auth: "none", rateLimit: 60,
+      body: z.object({
+        payment_intent_id: id,
+        x_payment: z.string().min(16).max(16_000).optional(),
+        max_per_request_units: z.string().regex(/^\d+$/).optional(),
+        max_daily_units: z.string().regex(/^\d+$/).optional(),
+      }),
+      handler: async ({ req, body }) => {
+        const headerVal = body.x_payment ?? (typeof req.headers["x-payment"] === "string" ? req.headers["x-payment"] : "");
+        if (!headerVal) throw new E.EngineError("MISSING_X402_PAYMENT", "Provide an X-PAYMENT header or x_payment body field", 402);
+        const payment = E.decodeX402PaymentHeader(headerVal);
+        const requirements = await E.buildX402Requirements(e, body.payment_intent_id, req.url);
+        const matched = requirements.accepts.find((a) => a.network === payment.network || a.caip2 === payment.network);
+        if (!matched) throw new E.EngineError("UNSUPPORTED_X402_NETWORK", `Network ${payment.network} is not enabled for this payment intent`, 400);
+
+        const chain = E.chainOf(e, matched.network);
+        const sigCheck = await E.verifyX402Authorization({
+          payment,
+          expectedPayTo: matched.payTo,
+          minAmountUnits: BigInt(matched.maxAmountRequired),
+          chainId: chain.network.chainId,
+          verifyingContract: matched.asset,
+          tokenName: matched.extra.name,
+          tokenVersion: matched.extra.version,
+          nowSec: Math.floor(e.now().getTime() / 1000),
+        });
+        if (!sigCheck.valid) throw new E.EngineError("INVALID_X402_SIGNATURE", sigCheck.reason ?? "Invalid x402 authorization", 402);
+
+        const policy: E.AgentSpendPolicy = {
+          maxPerRequestUnits: BigInt(body.max_per_request_units ?? process.env.X402_MAX_PER_REQUEST_UNITS ?? "100000000"),
+          maxDailyUnits: BigInt(body.max_daily_units ?? process.env.X402_MAX_DAILY_UNITS ?? "500000000"),
+          allowedNetworks: requirements.accepts.map((a) => a.network),
+          requireErc8004: matched.extra.erc8004Required,
+          minReputationScore: process.env.X402_MIN_REPUTATION_SCORE ? Number(process.env.X402_MIN_REPUTATION_SCORE) : undefined,
+          identityRegistry: process.env.ERC8004_IDENTITY_REGISTRY as `0x${string}` | undefined,
+          reputationRegistry: process.env.ERC8004_REPUTATION_REGISTRY as `0x${string}` | undefined,
+        };
+        const decision = await E.evaluateAgentPolicy({
+          payment,
+          policy,
+          tracker: agentSpendTracker,
+          nowMs: e.now().getTime(),
+          erc8004Verifier: (proof, payer) => E.verifyErc8004Agent(chain.client, proof, payer, policy),
+        });
+        if (!decision.allowed) throw new E.EngineError(decision.code, decision.reason, 403, { erc8004: decision.erc8004 });
+
+        return {
+          valid: true,
+          payment_intent_id: body.payment_intent_id,
+          network: matched.network,
+          payer: payment.payload.from,
+          pay_to: matched.payTo,
+          amount_units: payment.payload.value,
+          remaining_daily_units: decision.remainingDailyUnits.toString(),
+          erc8004: decision.erc8004 ?? null,
+        };
+      },
+    }),
 
     // ------------------------------------------------------------------ operator
     route({
