@@ -32,3 +32,4 @@ export * from "./email-verification";
 export * from "./payout-config";
 export * from "./custody";
 export * from "./x402";
+export * from "./fx-quotes";

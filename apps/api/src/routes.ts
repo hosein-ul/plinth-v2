@@ -361,6 +361,17 @@ export function buildRoutes(e: Engine): RouteDef[] {
     // ------------------------------------------------------------------ public checkout (capability URL)
     route({ method: "GET", path: "/public/checkout/:id", tag: "Checkout", summary: "Hosted-checkout data for a payment", auth: "none", rateLimit: 240, handler: async ({ params }) => E.publicCheckout(e, params.id!) }),
     route({
+      method: "POST", path: "/public/checkout/:id/quote", tag: "Checkout", summary: "Get a pre-payment EURC-to-USDC swap or cross-chain CCTP V2 quote", auth: "none", rateLimit: 120,
+      body: z.object({
+        network: z.string().regex(/^[a-z0-9-]{2,40}$/),
+        pay_currency: z.enum(TOKEN_SYMBOLS).default("EURC"),
+        source_network: z.string().regex(/^[a-z0-9-]{2,40}$/).optional(),
+        slippage_bps: z.number().int().min(0).max(500).default(50),
+      }),
+      description: "Computes an exact ceiling-rounded pre-payment quote so the merchant settles exact target USDC (or EURC), including optional CCTP V2 cross-chain burn calldata.",
+      handler: async ({ params, body }) => E.createPrePaymentQuote(e, params.id!, body),
+    }),
+    route({
       method: "POST", path: "/public/checkout/:id/wallet/prepare", tag: "Checkout", summary: "Prepare a gasless EIP-3009 authorization for the paying wallet", auth: "none", body: walletPrepareSchema, rateLimit: 30,
       handler: async ({ params, body }) => E.prepareWalletPayment(e, params.id!, body),
     }),
