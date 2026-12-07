@@ -22,3 +22,7 @@ runs = 512
 runs = 64
 depth = 64
 fail_on_revert = false
+
+[profile.ci]
+fuzz = { runs = 2048 }
+invariant = { runs = 128, depth = 128, fail_on_revert = false }

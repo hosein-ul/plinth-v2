@@ -20,7 +20,21 @@ export interface DbHandle {
   close(): Promise<void>;
 }
 
+export interface ConnectOptions {
+  max?: number;
+  idleTimeoutMillis?: number;
+  connectionTimeoutMillis?: number;
+  statementTimeoutMs?: number;
+}
+
 const migrationsFolder = join(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+
+function envPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
 
 /**
  * DATABASE_URL forms:
@@ -29,7 +43,7 @@ const migrationsFolder = join(dirname(fileURLToPath(import.meta.url)), "..", "dr
  *   pglite://./.data/dev                embedded Postgres (WASM) for single-process local dev
  * PGlite is real Postgres semantics but single-connection, single-process.
  */
-export function connect(url: string): DbHandle {
+export function connect(url: string, opts: ConnectOptions = {}): DbHandle {
   if (url.startsWith("pglite://")) {
     const target = url.slice("pglite://".length);
     const client = new PGlite(target === "memory" || target === "" ? undefined : target);
@@ -41,7 +55,16 @@ export function connect(url: string): DbHandle {
       close: () => client.close(),
     };
   }
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  const pool = new pg.Pool({
+    connectionString: url,
+    // Serverless Postgres (e.g. Neon) benefits from a compact pool with short idle release
+    // so idle sockets don't block compute auto-suspend or hit connection limits during deploys.
+    max: opts.max ?? envPositiveInt("DB_POOL_MAX", 5),
+    idleTimeoutMillis: opts.idleTimeoutMillis ?? envPositiveInt("DB_IDLE_TIMEOUT_MS", 10_000),
+    connectionTimeoutMillis: opts.connectionTimeoutMillis ?? envPositiveInt("DB_CONNECTION_TIMEOUT_MS", 10_000),
+    statement_timeout: opts.statementTimeoutMs ?? envPositiveInt("DB_STATEMENT_TIMEOUT_MS", 15_000),
+    allowExitOnIdle: true,
+  });
   // An idle client dropped by the server or a proxy emits 'error'; unhandled, it would kill the process.
   pool.on("error", (err) => console.error("[db] idle client error:", err.message));
   const db = drizzlePg(pool, { schema }) as unknown as Database;

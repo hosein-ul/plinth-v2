@@ -4,11 +4,14 @@ pragma solidity 0.8.28;
 import {Fixture} from "./Base.t.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {InvoiceDeposit} from "../src/InvoiceDeposit.sol";
+import {MerchantVault} from "../src/MerchantVault.sol";
 import {DestinationKind} from "../src/DestinationKind.sol";
 
-/// @dev Random sequence of deposits, deploys and sweeps by arbitrary callers.
+/// @dev Random sequence of deposits, deploys, sweeps, vault forwards and owner withdrawals by arbitrary callers.
 contract Handler is Fixture {
     uint256 public totalMinted;
+    uint256 public totalWithdrawnA;
+    uint256 public totalWithdrawnB;
     address[] public touched;
     mapping(address => bool) internal seen;
 
@@ -52,6 +55,41 @@ contract Handler is Fixture {
         InvoiceDeposit(a).sweep();
     }
 
+    function vaultWithdraw(bool forA, uint96 amount) external {
+        MerchantVault v = forA ? vaultA : vaultB;
+        address owner = forA ? merchantAOwner : merchantBOwner;
+        address dest = forA ? merchantAWallet : merchantBOwner;
+        uint256 bal = v.balance();
+        if (bal == 0) return;
+        uint256 take = bound(uint256(amount), 1, bal);
+        vm.prank(owner);
+        v.withdraw(dest, take);
+        if (forA) totalWithdrawnA += take;
+        else totalWithdrawnB += take;
+    }
+
+    function scheduleAndForwardVaultA(uint64 warpSeconds) external {
+        MerchantVault.Settlement memory s = vaultA.settlement();
+        if (s.mode == MerchantVault.Mode.BALANCE_IN_VAULT) {
+            vm.prank(merchantAOwner);
+            vaultA.scheduleSettlement(
+                MerchantVault.Settlement({
+                    mode: MerchantVault.Mode.INSTANT_FORWARD,
+                    destination: merchantAWallet,
+                    threshold: 0,
+                    interval: 0
+                })
+            );
+            vm.warp(block.timestamp + DELAY + bound(uint256(warpSeconds), 0, 7 days));
+            vaultA.applyPendingSettlement();
+        }
+        (bool ok,) = vaultA.canForward();
+        if (ok) {
+            vm.prank(relayer);
+            vaultA.forward();
+        }
+    }
+
     function merchantAWalletAddr() external view returns (address) {
         return merchantAWallet;
     }
@@ -76,10 +114,12 @@ contract InvariantsTest is StdInvariant, Fixture {
         h = new Handler();
         h.init();
         targetContract(address(h));
-        bytes4[] memory sels = new bytes4[](3);
+        bytes4[] memory sels = new bytes4[](5);
         sels[0] = Handler.deposit.selector;
         sels[1] = Handler.settle.selector;
         sels[2] = Handler.directSweep.selector;
+        sels[3] = Handler.vaultWithdraw.selector;
+        sels[4] = Handler.scheduleAndForwardVaultA.selector;
         targetSelector(FuzzSelector({addr: address(h), selectors: sels}));
     }
 
@@ -94,7 +134,7 @@ contract InvariantsTest is StdInvariant, Fixture {
         assertEq(held, h.totalMinted());
     }
 
-    /// Merchants are isolated: vault A can only ever hold what invoices bound to A received.
+    /// Merchants are isolated: gateway actors and factories never hold funds.
     function invariant_gatewayActorsNeverHoldFunds() public view {
         assertEq(h.usdc().balanceOf(h.relayer()), 0);
         assertEq(h.usdc().balanceOf(h.attacker()), 0);

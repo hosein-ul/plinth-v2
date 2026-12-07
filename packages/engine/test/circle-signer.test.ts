@@ -1,6 +1,12 @@
 import { constants, generateKeyPairSync, privateDecrypt } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { circleDeveloperSignerProvider, encryptEntitySecret, hasCircleDeveloperSignerEnv } from "../src";
+import {
+  circleDeveloperSignerProvider,
+  encryptEntitySecret,
+  hasCircleCustodyEnv,
+  hasCircleDeveloperSignerEnv,
+  hasCircleRelayerEnv,
+} from "../src";
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -27,7 +33,7 @@ describe("circle-signer (Circle Developer-Controlled Wallets)", () => {
     expect(() => encryptEntitySecret("too-short", publicKey)).toThrow(/32-byte/);
   });
 
-  test("hasCircleDeveloperSignerEnv detects Circle wallet configuration", () => {
+  test("hasCircleDeveloperSignerEnv detects both relayer and custody Circle wallet configurations", () => {
     expect(hasCircleDeveloperSignerEnv({})).toBe(false);
     expect(hasCircleDeveloperSignerEnv({ CIRCLE_API_KEY: "k", CIRCLE_ENTITY_SECRET: SAMPLE_SECRET })).toBe(false);
     expect(
@@ -37,6 +43,36 @@ describe("circle-signer (Circle Developer-Controlled Wallets)", () => {
         CIRCLE_WALLET_ID_ARC_TESTNET: "w-1",
       }),
     ).toBe(true);
+    expect(
+      hasCircleRelayerEnv({
+        CIRCLE_API_KEY: "k",
+        CIRCLE_ENTITY_SECRET: SAMPLE_SECRET,
+        CIRCLE_CUSTODY_WALLET_ID_ARC_TESTNET: "c-1",
+      }),
+    ).toBe(false);
+    expect(
+      hasCircleCustodyEnv({
+        CIRCLE_API_KEY: "k",
+        CIRCLE_ENTITY_SECRET: SAMPLE_SECRET,
+        CIRCLE_CUSTODY_WALLET_ID_ARC_TESTNET: "c-1",
+      }),
+    ).toBe(true);
+    expect(
+      hasCircleDeveloperSignerEnv({
+        CIRCLE_API_KEY: "k",
+        CIRCLE_ENTITY_SECRET: SAMPLE_SECRET,
+        CIRCLE_CUSTODY_WALLET_ID: "c-default",
+      }),
+    ).toBe(true);
+  });
+
+  test("throws on incomplete Circle wallet configuration instead of silently returning undefined", () => {
+    const provider = circleDeveloperSignerProvider({
+      CIRCLE_API_KEY: "TEST_API_KEY:id:secret",
+      CIRCLE_ENTITY_SECRET: SAMPLE_SECRET,
+      CIRCLE_CUSTODY_WALLET_ID_ARC_TESTNET: "custody-only-id",
+    });
+    expect(() => provider.getCustodySigner?.("arc-testnet")).toThrow(/Incomplete Circle wallet config/);
   });
 
   test("circleDeveloperSignerProvider fetches entity public key once and signs EIP-1559 transactions via Circle W3S API", async () => {

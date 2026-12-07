@@ -36,6 +36,16 @@ async function pruneSessionsOften(e: Engine): Promise<number> {
   return pruneSessions(e);
 }
 
+let lastDeploymentRecheck = 0;
+const DEPLOYMENT_RECHECK_INTERVAL_MS = 60_000;
+/** Recheck on-chain deployments at most once per minute to avoid burning RPC and DB quota. */
+async function recheckDeploymentsOften(e: Engine): Promise<void> {
+  const t = e.now().getTime();
+  if (t - lastDeploymentRecheck < DEPLOYMENT_RECHECK_INTERVAL_MS) return;
+  lastDeploymentRecheck = t;
+  await recheckDeployments(e);
+}
+
 /** One full pass of all background duties. Stateless between calls; safe to run on several workers. */
 export async function workerTick(e: Engine): Promise<void> {
   await Promise.all(
@@ -49,25 +59,55 @@ export async function workerTick(e: Engine): Promise<void> {
         await guarded(e, id, "custody", () => custodyTick(e, id));
       }),
   );
-  await guarded(e, "-", "deployment-check", () => recheckDeployments(e));
+  await guarded(e, "-", "deployment-check", () => recheckDeploymentsOften(e));
   await guarded(e, "-", "expiry", () => expireDueIntents(e));
   await guarded(e, "-", "replan", () => replanSettlements(e));
   await guarded(e, "-", "webhooks", () => processWebhookJobs(e));
   await guarded(e, "-", "sessions", () => pruneSessionsOften(e));
 }
 
-export function startWorkerLoop(e: Engine, intervalMs = 2000): { stop(): Promise<void> } {
+export function startWorkerLoop(e: Engine, intervalMs = 5000): { stop(): Promise<void> } {
   let stopped = false;
   let running: Promise<void> = Promise.resolve();
+  let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let wakeResolve: (() => void) | null = null;
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (stopped) return resolve();
+      wakeResolve = resolve;
+      wakeTimer = setTimeout(() => {
+        wakeTimer = null;
+        wakeResolve = null;
+        resolve();
+      }, ms);
+    });
+
   const loop = async () => {
     while (!stopped) {
       const started = Date.now();
-      running = workerTick(e);
+      running = workerTick(e).catch((err) => {
+        e.log.error("workerTick unexpected error", { err: err instanceof Error ? err.message.slice(0, 300) : String(err) });
+      });
       await running;
+      if (stopped) break;
       const wait = Math.max(200, intervalMs - (Date.now() - started));
-      await new Promise((r) => setTimeout(r, wait));
+      await sleep(wait);
     }
   };
   void loop();
-  return { stop: async () => { stopped = true; await running; } };
+  return {
+    stop: async () => {
+      stopped = true;
+      if (wakeTimer) {
+        clearTimeout(wakeTimer);
+        wakeTimer = null;
+      }
+      if (wakeResolve) {
+        wakeResolve();
+        wakeResolve = null;
+      }
+      await running;
+    },
+  };
 }

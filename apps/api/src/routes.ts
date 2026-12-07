@@ -22,6 +22,8 @@ export function buildRoutes(e: Engine): RouteDef[] {
   // Wrong passwords are counted per client address AND account, so guessing one account is slowed down.
   const loginFails = new FailureLimiter(8, 15 * 60_000);
   const bearerOf = (req: { headers: { authorization?: string } }) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+  const statusCacheTtlMs = Math.max(0, Number(process.env.PUBLIC_STATUS_CACHE_TTL_MS ?? 15_000));
+  let statusCache: { expiresAt: number; payload: { checked_at: string; networks: unknown[] } } | null = null;
 
   return [
     // ------------------------------------------------------------------ health & status
@@ -34,6 +36,10 @@ export function buildRoutes(e: Engine): RouteDef[] {
       method: "GET", path: "/public/status", tag: "System", summary: "Public network status for the status page", auth: "none",
       description: "Operational state per network and queue depth. Contains no merchant data.",
       handler: async () => {
+        const nowMs = e.now().getTime();
+        if (statusCacheTtlMs > 0 && statusCache && nowMs < statusCache.expiresAt) {
+          return statusCache.payload;
+        }
         const nets = [];
         for (const c of e.chains.values()) {
           let head: string | null = null;
@@ -43,7 +49,9 @@ export function buildRoutes(e: Engine): RouteDef[] {
           const paused = await E.isPaused(e, c.network.id);
           nets.push({ id: c.network.id, name: c.network.name, chain_id: c.network.chainId, environment: c.network.environment, native_currency: c.network.nativeCurrency, explorer_url: c.network.explorerUrl, public_rpc_urls: c.network.rpcUrls, usdc_address: c.network.usdc.address, operational: c.operational, rpc, head_block: head, scanned_block: cur?.lastScannedBlock.toString() ?? null, relayer: c.signer ? (paused.paused ? "paused" : "active") : "unavailable", wallet_checkout: c.operational && !!c.signer, address_checkout: c.operational });
         }
-        return { checked_at: e.now().toISOString(), networks: nets };
+        const payload = { checked_at: e.now().toISOString(), networks: nets };
+        if (statusCacheTtlMs > 0) statusCache = { expiresAt: nowMs + statusCacheTtlMs, payload };
+        return payload;
       },
     }),
 

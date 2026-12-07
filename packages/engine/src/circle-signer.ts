@@ -192,11 +192,23 @@ export class CircleDeveloperSignerClient {
   }
 }
 
-export function hasCircleDeveloperSignerEnv(env: Record<string, string | undefined> = process.env): boolean {
+export function hasCircleRelayerEnv(env: Record<string, string | undefined> = process.env): boolean {
   if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return false;
   return Boolean(
-    env.CIRCLE_WALLET_ID || Object.keys(env).some((k) => k.startsWith("CIRCLE_WALLET_ID_")),
+    env.CIRCLE_WALLET_ID || Object.keys(env).some((k) => k.startsWith("CIRCLE_WALLET_ID_") && Boolean(env[k])),
   );
+}
+
+export function hasCircleCustodyEnv(env: Record<string, string | undefined> = process.env): boolean {
+  if (!env.CIRCLE_API_KEY || !env.CIRCLE_ENTITY_SECRET) return false;
+  return Boolean(
+    env.CIRCLE_CUSTODY_WALLET_ID ||
+      Object.keys(env).some((k) => k.startsWith("CIRCLE_CUSTODY_WALLET_ID_") && Boolean(env[k])),
+  );
+}
+
+export function hasCircleDeveloperSignerEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return hasCircleRelayerEnv(env) || hasCircleCustodyEnv(env);
 }
 
 /**
@@ -230,7 +242,12 @@ export function circleDeveloperSignerProvider(
     const suffix = networkId.toUpperCase().replace(/-/g, "_");
     const walletId = env[`${prefix}_ID_${suffix}`] ?? env[`${prefix}_ID`];
     const walletAddress = env[`${prefix}_ADDRESS_${suffix}`] ?? env[`${prefix}_ADDRESS`];
-    if (!walletId || !walletAddress) return undefined;
+    if (!walletId && !walletAddress) return undefined;
+    if (!walletId || !walletAddress) {
+      throw new Error(
+        `Incomplete Circle wallet config for ${networkId}: both ${prefix}_ID_${suffix} (or ${prefix}_ID) and ${prefix}_ADDRESS_${suffix} (or ${prefix}_ADDRESS) must be set together`,
+      );
+    }
     return client.toLocalAccount({ walletId, address: getAddress(walletAddress) });
   };
 
